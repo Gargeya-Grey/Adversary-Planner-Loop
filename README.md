@@ -59,59 +59,32 @@ adversary-loop --task plan_refiner --ask "Export CSV feature" --output-dir ./run
 
 ---
 
-## Agent & LLM Product Integration Guide
+## Agentic Skill Integration Guide
 
-Any agent or CLI tool that has access to execute terminal commands can natively leverage this framework. Here is how to trigger and integrate it across different tools:
+The Adversary Framework is designed as a reusable **Agentic Skill**. Rather than just a utility for human developers, it is structured so that AI agents (such as **Antigravity**, **Claude Code**, or **Cursor**) can discover, load, and execute the orchestrator loops autonomously.
 
-### 1. Claude Code
-Claude Code is a command-line agent. You can ask Claude to run the loop for you directly:
-* **How to trigger**:
-  ```markdown
-  Run the adversary loop to refine this feature: "Build a backup system for our database". Use output directory "./planning_output".
-  ```
-* **Claude's action**: Claude Code will locate `adversary-loop` (or the script), execute the initialization, call its own model to complete the generated prompt in `prompt.txt`, write `plan.md` and `plan.json`, and continue the loop execution until a pass is achieved.
-
-### 2. Cursor CLI & Cursor Composer
-Cursor is a popular AI-first code editor.
-* **How to trigger**: Open Cursor Composer (Ctrl+I or Cmd+I) or Cursor Chat and write:
-  ```markdown
-  Initialize the adversary-loop for "Export CSV from dashboard" in `./csv_run`. Read the prompt and write plan.md / plan.json.
-  ```
-* **Cursor's action**: Cursor will read the workspace directory, run `python scripts/loop.py`, read the generated `prompt.txt` into its context, generate the plan files directly into the directory, and run the command again to perform the evaluation.
-
-### 3. Warp CLI & Warp AI
-Warp is a terminal with built-in AI.
-* **How to trigger**: Use Warp's AI Command Search or Agent workflows:
-  ```markdown
-  Run adversary-loop --task plan_refiner --ask "OAuth2 integration" --output-dir ./oauth_run
-  ```
-* **Warp's action**: Warp will run the command, present you with the prompt, and let you pipe the LLM response directly into the target files.
-
-### 4. OpenAI Codex / OpenCode / KiloCode
-These developer agents generally parse your workspace `README.md` first to discover available tools. By listing this tool in your `README.md`, the agent will automatically discover that it can call:
+### 1. Harness Discovery
+LLM-based developer agents automatically parse this repository's `SKILL.md` (metadata triggers) and `README.md` (tool execution syntax) to learn how to run the loop. When tasked with planning or auditing, the agent uses its command-line execution tools to call:
 ```bash
-python <path-to-repo>/scripts/loop.py --ask "<your_request>" --output-dir "<output_dir>"
+python scripts/loop.py --ask "<user_request>" --output-dir "<output_path>"
 ```
-Whenever they need to write a plan or spec, they will run the command in the background, read the prompt, query their LLM, write the files, and repeat.
+The agent then acts as the loop runner—reading the generated prompts, calling its own LLM, writing output files, and re-running the command until a pass is achieved.
 
-### 5. Gemini / Antigravity Harness (Slash Commands)
-For harnesses that support native slash commands:
+### 2. Gemini / Antigravity Harness Integration
+For agentic harnesses like **Gemini / Antigravity** that support native plugin directories and slash commands, the skill is registered as `adversary`. 
 
-* **/refine `<request>`**
-  * **Purpose**: Generate and refine a new implementation plan from scratch.
-  * **Flow**: Starts in the `generate` phase. The agent drafts a new plan matching your request, evaluates it, and refines it.
-* **/adversary `<plan_draft>`**
-  * **Purpose**: Conduct a rigorous, perfectionist peer-review/audit on an existing plan draft.
-  * **Flow**: Skips the initial `generate` phase, writes your plan draft directly as the Iteration 1 output, and immediately starts the `evaluate` phase.
-  
+* **/refine `<request>`** (Triggers the `adversary` skill in `generate` phase to plan from scratch).
+* **/adversary `<plan_draft>`** (Triggers the `adversary` skill in `evaluate` phase to review/audit an existing draft).
+
 > [!IMPORTANT]
 > **The Autonomous Agent Loop**: Once you trigger `/refine` or `/adversary`, the loop is fully automated in the background. The agent will run the orchestrator script, read the generated prompts, call its internal LLM, write the output files (`plan.md`, `plan.json`, `evaluation.json`), and re-run the script. It repeats this cycle entirely in the background until the evaluator issues a strong-confidence pass. The final perfected plan is then written directly to your workspace.
 
 #### Automated Plugin Installation:
+Run the installer to copy the skill and register the commands in your local harness configuration:
 ```bash
 python scripts/install_plugin.py
 ```
-This automatically registers the `/refine` and `/adversary` slash commands in your local Antigravity plugin directory (`~/.gemini/config/plugins`).
+This registers the skill under the identifier `adversary` in your local plugins directory (`~/.gemini/config/plugins`).
 
 ---
 

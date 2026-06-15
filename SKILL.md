@@ -1,5 +1,5 @@
 ---
-name: adversary-framework
+name: adversary
 description: Refine outputs (like implementation plans) through an autonomous generator-evaluator-feedback loop. Use whenever a user asks for an implementation plan, a spec, a task breakdown, or how to build a feature. Use when the output must be rigorous, complete, and vetted before execution. Use when the user wants an adversarial review, a perfectionist audit, or iterative refinement of a task. Triggers on phrases like "make a plan", "implementation plan", "break this down", "refine this plan", "adversarial review", "perfection", or "make sure the plan is solid".
 ---
 
