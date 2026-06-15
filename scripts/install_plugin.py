@@ -18,8 +18,8 @@ def main():
     
     # 2. Get repository root (parent directory of this scripts/ folder)
     repo_root = Path(__file__).resolve().parent.parent
-    if not (repo_root / "SKILL.md").exists():
-        print(f"Error: Could not locate SKILL.md in repository root '{repo_root}'. Make sure you run this script from the repository.", file=sys.stderr)
+    if not (repo_root / "skills" / "refine" / "SKILL.md").exists():
+        print(f"Error: Could not locate skills/refine/SKILL.md in repository root '{repo_root}'. Make sure you run this script from the repository.", file=sys.stderr)
         sys.exit(1)
         
     try:
@@ -59,11 +59,13 @@ def main():
         skills_dir = target_plugin_dir / "skills"
         if skills_dir.exists():
             shutil.rmtree(skills_dir)
-        skills_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Copy skills directory first
+        shutil.copytree(repo_root / "skills", skills_dir)
 
-        # List files and folders to copy
-        items_to_copy = ["SKILL.md", "README.md", "LICENSE", "references", "scripts", "evals", "adversary-loop", "adversary-loop.cmd"]
-        for item_name in items_to_copy:
+        # Copy other shared folders/files into the skills directory
+        shared_items = ["README.md", "LICENSE", "references", "scripts", "evals", "adversary-loop", "adversary-loop.cmd"]
+        for item_name in shared_items:
             src = repo_root / item_name
             dst = skills_dir / item_name
             if src.is_dir():
