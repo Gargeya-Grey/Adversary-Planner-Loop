@@ -1,0 +1,23 @@
+{
+  "skill_name": "adversary-plan-refiner",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Build a feature that lets users export their project data as a CSV file from a web dashboard.",
+      "expected_output": "A complete implementation plan with goals, ordered steps, owners, acceptance criteria, dependencies, risks, success criteria, and effort estimate.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "Design a background job system that retries failed webhook deliveries with exponential backoff and alerts the team after repeated failures.",
+      "expected_output": "A plan covering queue design, retry logic, backoff strategy, observability, alerting, failure handling, and deployment steps.",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "Add OAuth2 login to an existing Flask application using our existing PostgreSQL database, without using paid third-party services.",
+      "expected_output": "A plan that respects the constraints, integrates OAuth2, stores users/sessions in PostgreSQL, and includes security and rollback considerations.",
+      "files": []
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Resolves the path to loop.py relative to this script and runs it
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+python "$SCRIPT_DIR/scripts/loop.py" "$@"

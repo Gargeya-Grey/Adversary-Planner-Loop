@@ -1,0 +1,24 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS Files
+.DS_Store
+Thumbs.db
+
+# Local Adversary Loop outputs & state
+loop_state.json
+context.jsonl
+evaluation_log.json
+run*/
+verification_run/
+plan_refinement_run/
+refactoring-run/
+output/
+temp/
+
+# Virtual Environments
+venv/
+.venv/
+env/
