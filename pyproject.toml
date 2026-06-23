@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "adversary-plan-refiner"
+version = "1.1.0"
+description = "Provider-agnostic generator–evaluator–refiner loop for refining engineering outputs (plans, reviews, audits)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+authors = [{ name = "Adversary Framework" }]
+keywords = ["planning", "adversary", "refinement", "evaluator", "llm", "agent"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Intended Audience :: Developers",
+    "Topic :: Software Development",
+]
+dependencies = []
+
+[project.scripts]
+# After `pip install .` (or pipx install .), the `adversary-loop` command is
+# available from anywhere. It defers to scripts/loop.py via the shim.
+adversary-loop = "adversary_loop_cli:main"
+
+[tool.setuptools]
+# The package is the scripts/ directory (exposed as `adversary_loop`) plus the
+# top-level CLI shim and the bash/cmd wrappers.
+packages = ["adversary_loop", "adversary_loop.tasks"]
+package-dir = { "adversary_loop" = "scripts", "adversary_loop.tasks" = "scripts/tasks" }
+
+# Include the top-level CLI shim as an importable top-level module.
+py-modules = ["adversary_loop_cli"]
+
+[tool.setuptools.package-data]
+adversary_loop = ["*.md", "references/*.md", "skills/**/*.md", "evals/*.json"]

@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
-# Resolves the path to loop.py relative to this script and runs it
+# Resolves the path to loop.py relative to this script and runs it.
+# Prefer python3, fall back to python for systems where only `python` exists.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-python "$SCRIPT_DIR/scripts/loop.py" "$@"
+if command -v python3 >/dev/null 2>&1; then
+  PY=python3
+else
+  PY=python
+fi
+exec "$PY" "$SCRIPT_DIR/scripts/loop.py" "$@"

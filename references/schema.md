@@ -82,7 +82,7 @@ This document defines the JSON shapes used by the adversary-plan-refiner loop. M
     },
     "pass": {
       "type": "boolean",
-      "description": "True only when all strong-pass conditions are met."
+      "description": "Advisory only. The loop ignores this field and recomputes the pass decision from scores/findings/confidence."
     },
     "scores": {
       "type": "object",
@@ -117,14 +117,30 @@ This document defines the JSON shapes used by the adversary-plan-refiner loop. M
 }
 ```
 
-## Strong-pass conditions (computed by `loop.py`)
+## Strong-pass conditions (computed by `loop.py`, not by the model)
 
-A verdict is treated as a pass only when all of the following hold:
+The model's self-reported `pass` field is intentionally **ignored** — it is
+unreliable and often inflated. The loop recomputes the pass decision from the
+scores/findings/confidence the evaluator emits. A verdict is treated as a
+strong pass only when all of the following hold:
 
-- `pass == true`
 - `overall_confidence >= 0.95`
 - Every score in `scores` is `>= 4`
 - No findings with `severity == "critical"`
+
+## Soft-pass conditions (stall escape hatch)
+
+When the refiner returns an unchanged plan across two iterations (no progress),
+the loop would otherwise stop on an un-passed plan. To avoid regressing a plan
+that is already good enough, the loop accepts it as a `soft_pass` when:
+
+- `overall_confidence >= 0.85`
+- Every score in `scores` is `>= 4`
+- No findings with `severity == "critical"`
+
+If a no-progress iteration does not meet the soft-pass bar, the loop stops with
+reason `no_progress` and surfaces the **best** iteration so far (highest
+confidence with no critical findings), not necessarily the last one.
 
 ## `context.jsonl`
 
@@ -136,12 +152,16 @@ Each line is a JSON object:
   "iteration": 1,
   "role": "generator|evaluator|refiner",
   "input_digest": "sha256-of-prompt-and-context",
-  "output_file": "path/to/output.md or .json",
+  "output_dir": "path/to/output-dir",
   "created_at": "2026-06-15T14:00:00Z"
 }
 ```
 
 The cache key covers the user's ask, constraints, context-file list, and all previous plans/evaluations. The loop uses it to decide whether the same input has already been processed.
+
+`output_dir` is the directory holding the role's output files (previously
+`output_file`, whose value was also a directory despite the name). Legacy
+entries with `output_file` are still read for backward compatibility.
 
 ## `evaluation_log.json`
 
@@ -158,10 +178,15 @@ The cache key covers the user's ask, constraints, context-file list, and all pre
     }
   ],
   "final_passed": false,
+  "selected_iteration": 2,
   "final_plan": "path/to/plan.md",
-  "stopped_reason": "pass|max_iterations|no_progress"
+  "stopped_reason": "pass|soft_pass|max_iterations|no_progress"
 }
 ```
+
+`selected_iteration` is the iteration whose plan was surfaced as final — chosen
+by best confidence (with no critical findings) rather than simply the last
+iteration, so a later regression is never the plan the user receives.
 
 ## `evals/evals.json`
 

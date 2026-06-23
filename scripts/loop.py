@@ -19,6 +19,7 @@ from typing import Any
 
 from cache import (
     append_cache,
+    cached_output_dir,
     find_cached_output,
     get_output_dir,
     make_cache_key,
@@ -27,6 +28,8 @@ from cache import (
     robust_json_loads,
 )
 from tasks.base_task import AdversarialTask
+
+VALID_START_PHASES = ("generate", "evaluate")
 
 STATE_FILE = "loop_state.json"
 
@@ -99,6 +102,30 @@ def _read_outputs(dir_path: Path, expected_files: list[str]) -> dict[str, str]:
             outputs[name] = p.read_text(encoding="utf-8")
     return outputs
 
+def _cache_hit(cache_path: Path, cache_key: str, input_digest: str, expected: list[str]) -> dict[str, Any] | None:
+    """Return a cache entry whose output files still exist on disk."""
+    entry = find_cached_output(cache_path, cache_key, input_digest)
+    if not entry:
+        return None
+    out_dir = cached_output_dir(entry)
+    if not out_dir:
+        return None
+    if all((out_dir / name).exists() for name in expected):
+        return entry
+    return None
+
+
+def _validate_evaluation(task: AdversarialTask, raw: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """Return (evaluation, error_msg). The error_msg is non-None when invalid."""
+    if not isinstance(raw, dict):
+        return {}, "evaluator output is not a JSON object"
+    required = task.required_evaluation_fields()
+    missing = [k for k in required if k not in raw]
+    if missing:
+        return raw, f"evaluator output missing required fields: {', '.join(missing)}"
+    return raw, None
+
+
 def main(args: argparse.Namespace) -> None:
     output_dir = Path(args.output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -111,6 +138,17 @@ def main(args: argparse.Namespace) -> None:
         state["constraints"] = args.constraint
         state["context_files"] = args.context_file
         state["max_iterations"] = args.max_iterations
+        # Allow /adversary to skip generation and evaluate a pre-seeded draft.
+        if args.start_phase in VALID_START_PHASES:
+            state["phase"] = args.start_phase
+        if state["phase"] == "evaluate":
+            # Point evaluation at a pre-seeded iteration-1/generator dir, if present.
+            # We accept a draft that only has SOME of the expected outputs (e.g. a
+            # user pasted plan.md but no plan.json); the evaluate phase tolerates
+            # a missing plan.json instead of crashing.
+            seeded_dir = get_output_dir(output_dir, 1, "generator")
+            if any((seeded_dir / name).exists() for name in get_task_instance(state.get("task", "plan_refiner")).expected_generator_outputs()):
+                state["plan_dir"] = str(seeded_dir)
         write_state(output_dir, state)
 
     task_name = state.get("task", "plan_refiner")
@@ -144,25 +182,24 @@ def main(args: argparse.Namespace) -> None:
 
     if phase == "generate":
         gen_dir = get_output_dir(output_dir, iteration, "generator")
-        
+
         context = load_context_files(state.get("context_files", []))
         prompt = task.get_generator_prompt(state.get("ask", ""), state.get("constraints", []), context)
-        
+
         prompt_path = gen_dir / "prompt.txt"
         prompt_path.write_text(prompt, encoding="utf-8")
-        
+
         input_digest = make_input_digest("generator", prompt)
-        cached = find_cached_output(cache_path, cache_key, input_digest)
+        cached = _cache_hit(cache_path, cache_key, input_digest, task.expected_generator_outputs())
 
         if cached:
-            cached_dir = Path(cached["output_file"]).parent
-            if all((cached_dir / name).exists() for name in task.expected_generator_outputs()):
-                print(f"Cache hit for generator (iteration {iteration}). Reusing outputs.")
-                state["phase"] = "evaluate"
-                state["plan_dir"] = str(cached_dir)
-                write_state(output_dir, state)
-                print("Re-run this script to continue with evaluation.")
-                return
+            out_dir = cached_output_dir(cached)
+            print(f"Cache hit for generator (iteration {iteration}). Reusing outputs.")
+            state["phase"] = "evaluate"
+            state["plan_dir"] = str(out_dir)
+            write_state(output_dir, state)
+            print("Re-run this script to continue with evaluation.")
+            return
 
         append_cache(cache_path, cache_key, iteration, "generator", input_digest, gen_dir)
         print_action_required(prompt_path, task.expected_generator_outputs(), gen_dir)
@@ -172,31 +209,45 @@ def main(args: argparse.Namespace) -> None:
         return
 
     if phase == "evaluate":
-        plan_dir = Path(state["plan_dir"])
         expected_gen = task.expected_generator_outputs()
-        if not all((plan_dir / name).exists() for name in expected_gen):
-            print(f"Waiting for outputs in {plan_dir}. Please run the LLM and write the files, then re-run this script.")
+        plan_dir_str = state.get("plan_dir")
+        if not plan_dir_str:
+            # No draft was ever seeded. Tell the user how to start /adversary.
+            seeded_dir = get_output_dir(output_dir, 1, "generator")
+            print("No plan draft found.")
+            print("To audit an existing plan with /adversary, save your draft as")
+            print(f"  {seeded_dir / 'plan.md'}")
+            print("(plan.json is optional — the loop tolerates a markdown-only draft.)")
+            print("Then re-run this script with --start-phase evaluate.")
+            return
+        plan_dir = Path(plan_dir_str)
+        if not any((plan_dir / name).exists() for name in expected_gen):
+            print(f"No plan draft found in {plan_dir}.")
+            print("To audit an existing plan with /adversary, save your draft as")
+            print(f"  {output_dir / 'iteration-1' / 'generator' / 'plan.md'}")
+            print("(plan.json is optional — the loop tolerates a markdown-only draft.)")
+            print("Then re-run this script with --start-phase evaluate.")
             return
 
         eval_dir = get_output_dir(output_dir, iteration, "evaluator")
-        
+
         generated_outputs = _read_outputs(plan_dir, expected_gen)
-        prompt = task.get_evaluator_prompt(state.get("ask", ""), generated_outputs)
-        
+        context = load_context_files(state.get("context_files", []))
+        prompt = task.get_evaluator_prompt(state.get("ask", ""), state.get("constraints", []), generated_outputs, context)
+
         prompt_path = eval_dir / "prompt.txt"
         prompt_path.write_text(prompt, encoding="utf-8")
-        
+
         input_digest = make_input_digest("evaluator", prompt)
-        cached = find_cached_output(cache_path, cache_key, input_digest)
+        cached = _cache_hit(cache_path, cache_key, input_digest, task.expected_evaluator_outputs())
 
         if cached:
-            cached_dir = Path(cached["output_file"]).parent
-            if all((cached_dir / name).exists() for name in task.expected_evaluator_outputs()):
-                print(f"Cache hit for evaluator (iteration {iteration}). Reusing output.")
-                evaluation_path = cached_dir / task.expected_evaluator_outputs()[0]
-                evaluation = robust_json_loads(evaluation_path.read_text(encoding="utf-8"))
-                _record_evaluation(output_dir, state, task, plan_dir, evaluation)
-                return
+            out_dir = cached_output_dir(cached)
+            print(f"Cache hit for evaluator (iteration {iteration}). Reusing output.")
+            evaluation_path = out_dir / task.expected_evaluator_outputs()[0]
+            evaluation = robust_json_loads(evaluation_path.read_text(encoding="utf-8"))
+            _record_evaluation(output_dir, state, task, plan_dir, evaluation)
+            return
 
         append_cache(cache_path, cache_key, iteration, "evaluator", input_digest, eval_dir)
         print_action_required(prompt_path, task.expected_evaluator_outputs(), eval_dir)
@@ -220,6 +271,15 @@ def main(args: argparse.Namespace) -> None:
             print("Evaluator produced invalid JSON. Treating as failed evaluation.")
             evaluation = {"pass": False, "overall_confidence": 0, "findings": [{"severity": "critical", "description": "Invalid JSON"}], "scores": {}}
 
+        evaluation, err = _validate_evaluation(task, evaluation)
+        if err:
+            print(f"Warning: {err}. Treating as failed evaluation.")
+            evaluation = {"pass": False, "overall_confidence": 0, "scores": {},
+                          "findings": [{"severity": "critical", "category": "correctness",
+                                          "description": f"Invalid evaluation output: {err}",
+                                          "evidence": evaluation_path.name}],
+                          "rewrite_instructions": "Re-run the evaluator and emit valid JSON matching the schema."}
+
         _record_evaluation(output_dir, state, task, plan_dir, evaluation)
         return
 
@@ -227,7 +287,8 @@ def main(args: argparse.Namespace) -> None:
 def _record_evaluation(output_dir: Path, state: dict[str, Any], task: AdversarialTask, plan_dir: Path, evaluation: dict[str, Any]) -> None:
     iteration: int = state["iteration"]
     iterations: list[dict[str, Any]] = state["iterations"]
-    
+    max_iterations: int = state.get("max_iterations", 5)
+
     # We digest all generator outputs to check for no-progress
     digest_h = hashlib.sha256()
     for name in sorted(task.expected_generator_outputs()):
@@ -257,11 +318,33 @@ def _record_evaluation(output_dir: Path, state: dict[str, Any], task: Adversaria
         _finish(output_dir, state, task)
         return
 
+    # If the next refined plan would exceed the budget, do not ask the agent to
+    # refine it (the result would never be evaluated). Stop now with the best plan.
+    if iteration + 1 > max_iterations:
+        state["phase"] = "done"
+        state["stopped_reason"] = "max_iterations"
+        state["iterations"] = iterations
+        write_state(output_dir, state)
+        print(f"Iteration budget ({max_iterations}) reached. Stopping with best plan so far.")
+        _finish(output_dir, state, task)
+        return
+
+    # If the refiner returned an unchanged plan, the loop is stuck. If it is at
+    # least a soft pass, accept it; otherwise stop with the best plan so far.
     if len(iterations) >= 2 and iterations[-1]["plan_digest"] == iterations[-2]["plan_digest"]:
+        if task.is_soft_pass(evaluation):
+            state["phase"] = "done"
+            state["stopped_reason"] = "soft_pass"
+            state["iterations"] = iterations
+            write_state(output_dir, state)
+            print("Plan unchanged and at soft-pass threshold. Accepting.")
+            _finish(output_dir, state, task)
+            return
         state["phase"] = "done"
         state["stopped_reason"] = "no_progress"
         state["iterations"] = iterations
         write_state(output_dir, state)
+        print("Plan unchanged across iterations and below soft-pass. Stopping with best plan so far.")
         _finish(output_dir, state, task)
         return
 
@@ -275,34 +358,37 @@ def _record_evaluation(output_dir: Path, state: dict[str, Any], task: Adversaria
 def _refine_phase(args: argparse.Namespace, output_dir: Path, state: dict[str, Any], cache_key: str, task: AdversarialTask) -> None:
     iteration: int = state["iteration"]
     prior_plan_dir = Path(state["prior_plan_dir"])
-    eval_dir = output_dir / f"iteration-{iteration}" / "evaluator"
     ref_dir = get_output_dir(output_dir, iteration + 1, "refiner")
     cache_path = output_dir / "context.jsonl"
 
     generated_outputs = _read_outputs(prior_plan_dir, task.expected_generator_outputs())
-    
+
     evaluation = {}
     if state.get("iterations"):
         evaluation = state["iterations"][-1].get("evaluation", {})
 
-    prompt = task.get_refiner_prompt(state["ask"], generated_outputs, evaluation)
-    
+    context = load_context_files(state.get("context_files", []))
+    # Prior iterations EXCLUDING the one whose evaluation is being fed back, so
+    # the refiner sees what has already been tried and avoids reintroducing it.
+    all_iterations = state.get("iterations", [])
+    history = build_history(all_iterations[:-1]) if all_iterations else []
+    prompt = task.get_refiner_prompt(state["ask"], state.get("constraints", []), generated_outputs, evaluation, context, history)
+
     prompt_path = ref_dir / "prompt.txt"
     prompt_path.write_text(prompt, encoding="utf-8")
 
     input_digest = make_input_digest("refiner", prompt)
-    cached = find_cached_output(cache_path, cache_key, input_digest)
+    cached = _cache_hit(cache_path, cache_key, input_digest, task.expected_generator_outputs())
 
     if cached:
-        cached_dir = Path(cached["output_file"]).parent
-        if all((cached_dir / name).exists() for name in task.expected_generator_outputs()):
-            print(f"Cache hit for refiner (iteration {iteration + 1}). Reusing outputs.")
-            state["iteration"] = iteration + 1
-            state["phase"] = "evaluate"
-            state["plan_dir"] = str(cached_dir)
-            write_state(output_dir, state)
-            print("Re-run this script to continue with evaluation.")
-            return
+        out_dir = cached_output_dir(cached)
+        print(f"Cache hit for refiner (iteration {iteration + 1}). Reusing outputs.")
+        state["iteration"] = iteration + 1
+        state["phase"] = "evaluate"
+        state["plan_dir"] = str(out_dir)
+        write_state(output_dir, state)
+        print("Re-run this script to continue with evaluation.")
+        return
 
     append_cache(cache_path, cache_key, iteration + 1, "refiner", input_digest, ref_dir)
     print_action_required(prompt_path, task.expected_generator_outputs(), ref_dir)
@@ -312,15 +398,42 @@ def _refine_phase(args: argparse.Namespace, output_dir: Path, state: dict[str, A
     write_state(output_dir, state)
 
 
+def _select_best_iteration(iterations: list[dict[str, Any]], task: AdversarialTask) -> dict[str, Any]:
+    """Pick the iteration whose plan is most worth surfacing.
+
+    Prefers a strong pass; otherwise the highest-confidence iteration with no
+    critical findings. Ties broken by latest iteration.
+    """
+    if not iterations:
+        return {}
+    strong = [it for it in iterations if it.get("passed")]
+    if strong:
+        return strong[-1]
+    scored = []
+    for it in iterations:
+        ev = it.get("evaluation", {}) or {}
+        findings = ev.get("findings", []) if isinstance(ev, dict) else []
+        has_critical = any(isinstance(f, dict) and f.get("severity") == "critical" for f in findings)
+        try:
+            conf = float(ev.get("overall_confidence", 0))
+        except (TypeError, ValueError):
+            conf = 0.0
+        scored.append((has_critical, conf, it))
+    # Sort: no-critical first, then higher confidence, then later iteration.
+    scored.sort(key=lambda t: (t[0], -t[1], -t[2].get("iteration", 0)))
+    return scored[0][2]
+
+
 def _finish(output_dir: Path, state: dict[str, Any], task: AdversarialTask) -> None:
     iterations: list[dict[str, Any]] = state.get("iterations", [])
     if not iterations:
         print("No iterations completed yet.")
         return
 
-    final_iter = iterations[-1]
-    final_plan_dir = output_dir / f"iteration-{final_iter['iteration']}"
-    
+    final_iter = _select_best_iteration(iterations, task)
+    final_iter_num = final_iter["iteration"]
+    final_plan_dir = output_dir / f"iteration-{final_iter_num}"
+
     final_plan_role_dir = final_plan_dir / "generator"
     for role in ("refiner", "generator"):
         candidate = final_plan_dir / role / task.expected_generator_outputs()[0]
@@ -342,6 +455,7 @@ def _finish(output_dir: Path, state: dict[str, Any], task: AdversarialTask) -> N
         "iterations": iterations,
         "final_plan": str(output_dir / task.expected_generator_outputs()[0]) if task.expected_generator_outputs() else "",
         "final_passed": final_iter.get("passed", False),
+        "selected_iteration": final_iter_num,
         "stopped_reason": state.get("stopped_reason"),
         "completed_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -349,12 +463,16 @@ def _finish(output_dir: Path, state: dict[str, Any], task: AdversarialTask) -> N
 
     print("\n=== Loop finished ===")
     print(f"Stopped reason: {state.get('stopped_reason')}")
+    print(f"Selected iteration: {final_iter_num} (final_passed={final_iter.get('passed', False)})")
     print(f"Evaluation log: {output_dir / 'evaluation_log.json'}")
     print(f"Cache: {output_dir / 'context.jsonl'}")
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
+def cli() -> None:
+    parser = argparse.ArgumentParser(
+        prog="adversary-loop",
+        description="Adversarial generator-evaluator-refiner loop. Run once per step; the script tells you what to do next.",
+    )
     available_tasks = list_available_tasks()
     parser.add_argument(
         "--task",
@@ -365,6 +483,8 @@ if __name__ == "__main__":
     parser.add_argument("--constraint", action="append", default=[], help="Hard constraints.")
     parser.add_argument("--context-file", action="append", default=[], help="Paths to context files.")
     parser.add_argument("--max-iterations", type=int, default=5)
+    parser.add_argument("--start-phase", choices=list(VALID_START_PHASES), default="generate",
+                        help="Initial phase. Use 'evaluate' for /adversary to audit a pre-seeded draft.")
     parser.add_argument("--output-dir", default=".", help="Workspace directory.")
     args = parser.parse_args()
 
@@ -373,3 +493,7 @@ if __name__ == "__main__":
         parser.error("--ask is required for the first run.")
 
     main(args)
+
+
+if __name__ == "__main__":
+    cli()

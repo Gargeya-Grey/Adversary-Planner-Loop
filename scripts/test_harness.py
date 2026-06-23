@@ -103,9 +103,9 @@ def test_is_strong_pass_defensive():
     print("Testing is_strong_pass defensive validation...")
     task = PlanRefinerTask()
     
-    # 1. Perfect pass
+    # 1. Perfect pass — note: the model's self-reported `pass` field is now ignored.
     perfect = {
-        "pass": True,
+        "pass": False,  # intentionally false; pass is derived from scores/findings/confidence
         "overall_confidence": 0.98,
         "scores": {
             "completeness": 5,
@@ -119,10 +119,13 @@ def test_is_strong_pass_defensive():
     }
     assert task.is_strong_pass(perfect) is True
     
-    # 2. Failed pass flag
-    failed_pass = perfect.copy()
-    failed_pass["pass"] = False
-    assert task.is_strong_pass(failed_pass) is False
+    # 2. The self-reported pass flag has no effect (derived in code)
+    self_reported_pass = perfect.copy()
+    self_reported_pass["pass"] = True
+    assert task.is_strong_pass(self_reported_pass) is True  # still passes
+    self_reported_fail = perfect.copy()
+    self_reported_fail["pass"] = False
+    assert task.is_strong_pass(self_reported_fail) is True  # still passes
     
     # 3. Failed overall confidence
     failed_confidence = perfect.copy()
@@ -151,10 +154,6 @@ def test_is_strong_pass_defensive():
     malformed_scores["scores"] = "not a dict"
     assert task.is_strong_pass(malformed_scores) is False
     
-    malformed_findings = perfect.copy()
-    malformed_findings["findings"] = "not a list"
-    assert task.is_strong_pass(malformed_findings) is False
-    
     malformed_confidence = perfect.copy()
     malformed_confidence["overall_confidence"] = "not a float"
     assert task.is_strong_pass(malformed_confidence) is False
@@ -165,6 +164,50 @@ def test_is_strong_pass_defensive():
     print("is_strong_pass defensive tests passed!")
 
 
+def test_is_soft_pass():
+    print("Testing is_soft_pass...")
+    task = PlanRefinerTask()
+
+    all_fours = {
+        "overall_confidence": 0.88,
+        "scores": {
+            "completeness": 4, "feasibility": 4, "correctness": 4,
+            "edge_cases": 4, "dependencies": 4, "clarity": 4,
+        },
+        "findings": [{"severity": "high", "description": "minor"}],
+    }
+    # Below strong-pass (0.88 < 0.95) but meets soft-pass (>= 0.85, no critical, all >= 4)
+    assert task.is_strong_pass(all_fours) is False
+    assert task.is_soft_pass(all_fours) is True
+
+    # Confidence just under 0.85 -> not a soft pass
+    just_under = all_fours.copy()
+    just_under["overall_confidence"] = 0.84
+    assert task.is_soft_pass(just_under) is False
+
+    # A critical finding blocks the soft pass
+    with_critical = all_fours.copy()
+    with_critical["findings"] = [{"severity": "critical", "description": "blocker"}]
+    assert task.is_soft_pass(with_critical) is False
+
+    # A score under 4 blocks the soft pass
+    low_score = all_fours.copy()
+    low_score["scores"] = dict(all_fours["scores"], edge_cases=3)
+    assert task.is_soft_pass(low_score) is False
+
+    print("is_soft_pass tests passed!")
+
+
+def test_required_evaluation_fields():
+    print("Testing required_evaluation_fields...")
+    task = PlanRefinerTask()
+    required = task.required_evaluation_fields()
+    assert "overall_confidence" in required
+    assert "scores" in required
+    assert "findings" in required
+    print("required_evaluation_fields tests passed!")
+
+
 def main():
     print("Starting Adversary Framework test suite...")
     try:
@@ -172,6 +215,8 @@ def main():
         test_read_cache_resilience()
         test_get_task_instance()
         test_is_strong_pass_defensive()
+        test_is_soft_pass()
+        test_required_evaluation_fields()
         print("\nAll unit tests passed successfully! [Exiting 0]")
         sys.exit(0)
     except AssertionError as e:

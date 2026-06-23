@@ -50,7 +50,14 @@ def make_cache_key(
     context_files: list[str] | None = None,
     prior_history: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Build a stable cache key for the current loop state."""
+    """Build a stable cache key for the current loop state.
+
+    Covers ask/constraints/context_files/prior_history. It intentionally does
+    NOT include ``--max-iterations`` or ``--start-phase``: those affect how long
+    the loop runs and where it starts, not what a given prompt's answer should
+    be. A cached generator/evaluator/refiner output is therefore reused across
+    runs that differ only in budget or start phase.
+    """
     payload = {
         "ask": ask,
         "constraints": constraints or [],
@@ -89,11 +96,23 @@ def find_cached_output(
     cache_key: str,
     input_digest: str,
 ) -> dict[str, Any] | None:
-    """Return a matching cache entry if one exists."""
+    """Return a matching cache entry if one exists.
+
+    Reads both the current ``output_dir`` field and the legacy
+    ``output_file`` field (whose value was a directory, despite the name).
+    """
     for entry in read_cache(cache_path):
         if entry.get("cache_key") == cache_key and entry.get("input_digest") == input_digest:
             return entry
     return None
+
+
+def cached_output_dir(entry: dict[str, Any]) -> Path | None:
+    """Resolve the output directory from a cache entry, handling legacy fields."""
+    value = entry.get("output_dir") or entry.get("output_file")
+    if not value:
+        return None
+    return Path(value)
 
 
 def append_cache(
@@ -102,16 +121,20 @@ def append_cache(
     iteration: int,
     role: str,
     input_digest: str,
-    output_file: Path,
+    output_dir: Path,
 ) -> None:
-    """Append a new cache entry."""
+    """Append a new cache entry.
+
+    ``output_dir`` is the directory where the role's output files live, so a
+    later cache hit can verify those files still exist before reusing them.
+    """
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     entry = {
         "cache_key": cache_key,
         "iteration": iteration,
         "role": role,
         "input_digest": input_digest,
-        "output_file": str(output_file.resolve()),
+        "output_dir": str(output_dir.resolve()),
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     with cache_path.open("a", encoding="utf-8") as f:
